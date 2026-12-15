@@ -1,0 +1,7 @@
+# sample labels for DNS brute force
+www
+api
+admin
+dev
+staging
+mail

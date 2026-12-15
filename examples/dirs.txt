@@ -1,0 +1,9 @@
+# small path wordlist for the local lab target
+admin
+robots.txt
+.env
+.git/HEAD
+backup.zip
+server-status
+phpinfo.php
+missing
