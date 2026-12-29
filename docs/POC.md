@@ -1,40 +1,24 @@
-# Proof of Concept walkthrough
+# PoC
 
-Everything in this document runs against the bundled lab target on `127.0.0.1` and requires no network access, no privileges and no external tools. The lab is intentionally misconfigured and contains only placeholder values.
+Walkthrough against the lab server. Everything runs on 127.0.0.1, no internet needed.
 
-## 1. Setup
-
-Terminal A - start the lab:
+## Setup
 
 ```bash
 python3 lab/target_server.py --port 8888
-# enumkit lab target listening on http://127.0.0.1:8888 (Ctrl+C to stop)
 ```
 
-Terminal B - confirm the scope file:
+`examples/scope.txt` just contains `127.0.0.1`.
 
-```bash
-cat examples/scope.txt
-# 127.0.0.1
-```
+The lab is broken on purpose:
 
-The lab exposes deliberate weaknesses:
+- no security headers at all
+- `Server: LabServer/0.1` and `X-Powered-By: PHP/7.4.3`
+- `session` cookie without Secure/HttpOnly/SameSite
+- `/admin`, `/.env`, `/.git/HEAD`, `/backup.zip`, `/server-status` all return 200
+- `/robots.txt` lists those same paths
 
-| Endpoint / behavior | Deliberate weakness |
-| --- | --- |
-| every response | no CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy |
-| every response | `Server: LabServer/0.1` and `X-Powered-By: PHP/7.4.3` version disclosure |
-| `/` | `Set-Cookie: session=lab-session-id; Path=/` without `Secure`, `HttpOnly`, `SameSite` |
-| `/admin` | exposed admin path returning HTTP 200 |
-| `/.env` | exposed config file with placeholder values |
-| `/.git/HEAD` | exposed git metadata |
-| `/backup.zip` | exposed backup archive |
-| `/server-status` | exposed status endpoint |
-| `/robots.txt` | discloses the same sensitive paths |
-
-## 2. Scope guard (deny by default)
-
-Before touching the network, confirm that an out-of-scope target is refused:
+## Scope check
 
 ```bash
 $ python3 -m enumkit http http://127.0.0.1:8888/ --scope-file <(echo example.com)
@@ -43,7 +27,7 @@ $ echo $?
 2
 ```
 
-## 3. PoC 1 - TCP connect port scan
+## Port scan
 
 ```bash
 $ python3 -m enumkit ports 127.0.0.1 --ports 8888,8000-8002 --scope-file examples/scope.txt --timeout 0.5
@@ -53,15 +37,9 @@ scanned 4 ports, 1 open
   8888/tcp  open  http-alt
 ```
 
-Only open ports are reported; closed ports drop out silently. `--banner` adds a short banner grab:
+Add `--banner` to grab the first line of the response (`HTTP/1.0 200 OK Server: LabServer/0.1`).
 
-```bash
-$ python3 -m enumkit ports 127.0.0.1 --ports 8888 --banner --scope-file examples/scope.txt --format json
-```
-
-(`banner` shows the first line of the HTTP response, e.g. `HTTP/1.0 200 OK Server: LabServer/0.1`.)
-
-## 4. PoC 2 - HTTP fingerprint and security header audit
+## HTTP audit
 
 ```bash
 $ python3 -m enumkit http http://127.0.0.1:8888/ --scope-file examples/scope.txt
@@ -72,43 +50,33 @@ server: LabServer/0.1  | x-powered-by: PHP/7.4.3
 technologies: Bootstrap, PHP
 findings: 9
   [medium] headers.missing_content_security_policy - Content-Security-Policy is missing
-      evidence: Response from http://127.0.0.1:8888/ does not include the Content-Security-Policy header.
-      remediation: Define a restrictive Content-Security-Policy (e.g. default-src 'none' or 'self').
   [medium] headers.missing_x_frame_options - X-Frame-Options is missing
-      evidence: Response from http://127.0.0.1:8888/ does not include the X-Frame-Options header.
-      remediation: Send X-Frame-Options: DENY (or SAMEORIGIN) and/or CSP frame-ancestors 'none'.
   [medium] cookie.missing_secure - Cookie 'session' is missing the Secure attribute
-      evidence: Set-Cookie for 'session' has no Secure attribute.
-      remediation: Add the Secure attribute so the cookie is only sent over HTTPS.
   [medium] cookie.missing_httponly - Cookie 'session' is missing the HttpOnly attribute
-      evidence: Set-Cookie for 'session' has no HttpOnly attribute.
-      remediation: Add HttpOnly so client-side scripts cannot read the cookie.
   [low] headers.missing_x_content_type_options - X-Content-Type-Options is missing
   [low] headers.missing_referrer_policy - Referrer-Policy is missing
   [low] cookie.missing_samesite - Cookie 'session' is missing the SameSite attribute
   [info] headers.missing_permissions_policy - Permissions-Policy is missing
   [info] info.version_disclosure - Technology version disclosed in response headers
-      evidence: Server: LabServer/0.1 ; X-Powered-By: PHP/7.4.3
-      remediation: Remove or minimise version banners (e.g. server_tokens off in nginx).
 ```
 
-### What each finding means and how to remediate
+(evidence and remediation lines trimmed)
 
-| Finding | Risk | Fix |
-| --- | --- | --- |
-| Missing CSP | XSS/data injection impact is not constrained by the browser | Send `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (for HTML apps, tailor sources; avoid `'unsafe-inline'`) |
-| Missing X-Frame-Options | Clickjacking | Send `X-Frame-Options: DENY` and/or CSP `frame-ancestors 'none'` |
-| Cookie without `Secure` | Cookie can leak over plaintext HTTP | Add `Secure` (serve over HTTPS only) |
-| Cookie without `HttpOnly` | XSS can read the session cookie | Add `HttpOnly` |
-| Cookie without `SameSite` | Cross-site request contexts send the cookie | Add `SameSite=Lax` or `Strict` |
-| Missing `X-Content-Type-Options` | MIME sniffing | Send `X-Content-Type-Options: nosniff` |
-| Missing `Referrer-Policy` | URL leakage to third parties | Send `Referrer-Policy: no-referrer` |
-| Missing `Permissions-Policy` | Unused browser features remain available | Send `Permissions-Policy: camera=(), microphone=(), geolocation=()` |
-| Version disclosure | Aids version-specific exploit selection | Remove version from `Server`/`X-Powered-By` |
+Fixes:
 
-A hardened response (all headers present and valid, cookie flags set, no version banner) produces **zero findings** - see `tests/test_http_audit.py::test_hardened_target_has_no_findings`.
+| Finding | Fix |
+| --- | --- |
+| no CSP | `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` or something tailored to the app |
+| no X-Frame-Options | `X-Frame-Options: DENY` |
+| cookie flags | add `Secure; HttpOnly; SameSite=Lax` |
+| no X-Content-Type-Options | `nosniff` |
+| no Referrer-Policy | `no-referrer` |
+| no Permissions-Policy | `camera=(), microphone=(), geolocation=()` |
+| version banners | strip versions from `Server` / `X-Powered-By` |
 
-## 5. PoC 3 - sensitive path discovery
+With all of that fixed the audit returns zero findings, see `test_hardened_target_has_no_findings` in `tests/test_http_audit.py`.
+
+## Dir scan
 
 ```bash
 $ python3 -m enumkit dirs http://127.0.0.1:8888/ --scope-file examples/scope.txt --wordlist examples/dirs.txt
@@ -123,8 +91,6 @@ probed 8 words, 6 paths found
   200  /server-status                    133 bytes
 ```
 
-Requesting `/.env` returns placeholder content only:
-
 ```bash
 $ curl -s http://127.0.0.1:8888/.env
 APP_ENV=local
@@ -133,17 +99,13 @@ DB_PASSWORD=lab-only-not-a-real-secret
 EXTERNAL_API_KEY=lab-only-placeholder-value
 ```
 
-Remediation: block dotfiles and backup archives at the web server/reverse proxy, move secrets to a secret manager, delete build artifacts from the web root, and restrict status endpoints to localhost. `/robots.txt` should not be used as an access-control mechanism.
+The usual fix: block dotfiles and archives at the web server, keep secrets out of the web root, restrict status pages to localhost. robots.txt is not access control.
 
-Extensions can be appended to words without an extension:
+`--extensions .php` appends extensions to words that don't have one.
 
-```bash
-$ python3 -m enumkit dirs http://127.0.0.1:8888/ --scope-file examples/scope.txt --extensions .php --format json
-```
+## Subdomains (offline)
 
-## 6. PoC 4 - subdomain discovery logic (offline)
-
-Active DNS brute force needs names that are actually in DNS, so the merge/filter logic is demonstrated offline with an injected resolver:
+Brute force needs real DNS, so this uses a fake resolver to show how results are merged:
 
 ```bash
 $ python3 - <<'PY'
@@ -164,24 +126,19 @@ PY
 {'subdomain': 'www.lab.test', 'addresses': ['127.0.0.1']}
 ```
 
-`dev.lab.test` did not resolve and is omitted; `cdn.lab.test` came from the passive source and is reported unresolved; `evil.example.net` is dropped because it is not under `lab.test`.
+`dev` doesn't resolve so it's dropped. `cdn` came from the passive source and shows up unresolved. `evil.example.net` isn't under `lab.test` so it's filtered out.
 
-For a real engagement against a domain in your scope file:
+Real usage:
 
 ```bash
 python3 -m enumkit subdomains your-scope.example --wordlist examples/subdomains.txt --passive --scope-file scope.txt
 ```
 
-## 7. End-to-end script
+## Script
 
-`scripts/poc.sh` starts the lab on a free port, waits for it, runs ports/http/dirs, and cleans up:
+`bash scripts/poc.sh` starts the lab on a free port, runs ports/http/dirs and stops it.
 
-```bash
-bash scripts/poc.sh
-```
+## Troubleshooting
 
-## 8. Troubleshooting
-
-- **`Address already in use`** - the lab port is busy; pick another with `python3 lab/target_server.py --port 8899` and add `--scope-file` entry `127.0.0.1` (still matches any port).
-- **`could not resolve host`** - `ports` resolves via the system resolver; with `127.0.0.1` this happens only if the OS resolver is broken.
-- **crt.sh warning** - public CT log service unavailable or rate-limited; active brute force results are still returned.
+- `Address already in use`: run the lab on another port, `127.0.0.1` in the scope file matches any port.
+- crt.sh warning: the service is down or rate limiting you, brute force results still come back.

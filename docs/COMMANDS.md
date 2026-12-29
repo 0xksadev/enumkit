@@ -4,7 +4,7 @@ All commands share these options:
 
 | Option | Description |
 | --- | --- |
-| `--scope-file PATH` | **Required.** Allowlist file. Targets outside it are refused before any network request. |
+| `--scope-file PATH` | Required. Allowlist file. Targets outside it are refused before any network request. |
 | `--format text\|json` | Output format (default `text`). |
 | `-o, --output PATH` | Write the report to a file instead of stdout. |
 | `--threads N` | Worker threads for concurrent operations (default `32`). |
@@ -16,8 +16,6 @@ Exit codes:
 | --- | --- |
 | `0` | Command completed (findings, including high severity, are still exit code `0`). |
 | `2` | Usage error, invalid scope file, out-of-scope target, or network failure. |
-
----
 
 ## `resolve HOST`
 
@@ -32,8 +30,6 @@ Findings array item:
 ```json
 {"host": "www.example.com", "addresses": ["93.184.216.34"], "resolved": true}
 ```
-
----
 
 ## `subdomains DOMAIN`
 
@@ -58,8 +54,6 @@ Findings array items:
 
 Active candidates are reported only when they resolve. Passive names are merged and resolved best-effort; an empty `addresses` list means the name appeared in CT logs but did not resolve at scan time. If crt.sh is unreachable, the report contains a `warning` field and the command continues.
 
----
-
 ## `ports HOST`
 
 TCP connect scan against `HOST` (the host must be in scope; the first resolved address is scanned).
@@ -81,8 +75,6 @@ Findings array items:
 ```
 
 Only open ports are included.
-
----
 
 ## `http URL`
 
@@ -116,8 +108,6 @@ python3 -m enumkit http https://app.example.com/ --scope-file scope.txt --format
 
 The report adds these top-level fields: `url`, `status`, `title`, `server`, `powered_by`, `technologies`, `headers` (allowlisted response headers), `cookies` (name and flag booleans only).
 
----
-
 ## `dirs URL`
 
 Probe candidate paths with one GET per candidate. Redirects are not followed so `3xx` responses and their `Location` header are reported. Status `404`, any `5xx`, and connection errors are excluded.
@@ -137,8 +127,6 @@ Findings array items:
 ```json
 {"path": "/admin", "url": "http://127.0.0.1:8888/admin", "status": 200, "size": 139, "location": ""}
 ```
-
----
 
 ## JSON report envelope
 
