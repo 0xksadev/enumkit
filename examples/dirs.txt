@@ -1,4 +1,4 @@
-# small path wordlist for the local lab target
+# small path wordlist, good for a quick first pass
 admin
 robots.txt
 .env

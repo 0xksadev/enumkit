@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+import ssl
+import threading
+import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 
 from .wordlists import BROWSER_UA
 
@@ -104,9 +108,54 @@ REPORTED_HEADERS = frozenset(
 )
 
 
+@dataclass
+class RequestOptions:
+    """Per-run settings for every outgoing HTTP request."""
+
+    headers: dict[str, str] = field(default_factory=dict)
+    proxy: str = ""
+    verify_tls: bool = True
+    delay: float = 0.0
+
+
+class _Throttle:
+    """Spaces requests at least *delay* seconds apart across all threads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self, delay: float) -> None:
+        if delay <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            sleep_for = self._next - now
+            self._next = max(now, self._next) + delay
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+
+
+_THROTTLE = _Throttle()
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _build_opener(follow_redirects: bool, options: RequestOptions) -> urllib.request.OpenerDirector:
+    handlers: list = []
+    if not follow_redirects:
+        handlers.append(_NoRedirect)
+    if options.proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": options.proxy, "https": options.proxy}))
+    if not options.verify_tls:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers)
 
 
 def http_request(
@@ -117,6 +166,7 @@ def http_request(
     follow_redirects: bool = False,
     max_body: int = MAX_BODY,
     headers: dict[str, str] | None = None,
+    options: RequestOptions | None = None,
 ) -> dict:
     """Perform a single HTTP request, returning status/headers/body.
 
@@ -124,14 +174,14 @@ def http_request(
     as data rather than raised, so callers can audit them. Connection errors
     raise RuntimeError.
     """
+    options = options or RequestOptions()
     req_headers = {"User-Agent": BROWSER_UA, "Accept": "*/*"}
+    req_headers.update(options.headers)
     if headers:
         req_headers.update(headers)
     request = urllib.request.Request(url, method=method, headers=req_headers)
-    if follow_redirects:
-        opener = urllib.request.build_opener()
-    else:
-        opener = urllib.request.build_opener(_NoRedirect)
+    opener = _build_opener(follow_redirects, options)
+    _THROTTLE.wait(options.delay)
 
     status = 0
     resp_headers: list[tuple[str, str]] = []
@@ -194,9 +244,11 @@ def _parse_set_cookie(raw: str) -> tuple[str, dict[str, str | bool]] | None:
     return name, attrs
 
 
-def audit_http(url: str, *, timeout: float = 8.0) -> dict:
+def audit_http(url: str, *, timeout: float = 8.0, options: RequestOptions | None = None) -> dict:
     """Fetch *url* and return fingerprint data plus security findings."""
-    response = http_request(url, follow_redirects=True, timeout=timeout, max_body=MAX_BODY)
+    response = http_request(
+        url, follow_redirects=True, timeout=timeout, max_body=MAX_BODY, options=options
+    )
     headers: dict[str, str] = {}
     set_cookies: list[str] = []
     for key, value in response["headers"]:

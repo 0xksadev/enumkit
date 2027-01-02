@@ -7,12 +7,12 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .dirscan import probe_paths
-from .http_tools import audit_http
+from .dirscan import calibrate, probe_paths
+from .http_tools import RequestOptions, audit_http
 from .net import parse_ports, resolve_host, scan_ports
 from .report import envelope, emit, sort_findings
 from .scope import Scope, ScopeError
-from .subdomains import PassiveLookupError, enumerate_subdomains, passive_crt_sh
+from .subdomains import PassiveLookupError, detect_wildcard, enumerate_subdomains, passive_crt_sh
 from .wordlists import DIR_WORDS, SUBDOMAIN_WORDS
 
 
@@ -30,6 +30,56 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-o", "--output", help="write the report to this file")
     parser.add_argument("--threads", type=int, default=32, help="worker threads (default: 32)")
     parser.add_argument("--timeout", type=float, default=5.0, help="per-operation timeout in seconds")
+
+
+def _add_http(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-H",
+        "--header",
+        action="append",
+        default=[],
+        metavar="'NAME: VALUE'",
+        help="extra request header, repeatable (e.g. the ID header a bug bounty program asks for)",
+    )
+    parser.add_argument("--user-agent", help="override the default browser User-Agent")
+    parser.add_argument("--proxy", help="send HTTP(S) traffic through a proxy, e.g. http://127.0.0.1:8080")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="minimum seconds between requests across all threads (default: 0)",
+    )
+    parser.add_argument(
+        "--no-verify-tls",
+        action="store_true",
+        help="skip TLS certificate checks (self-signed certs, or an intercepting proxy like Burp)",
+    )
+
+
+def _request_options(args: argparse.Namespace) -> RequestOptions:
+    headers: dict[str, str] = {}
+    for raw in args.header:
+        name, sep, value = raw.partition(":")
+        if not sep or not name.strip():
+            raise CliError(f"invalid header {raw!r}, expected 'Name: value'")
+        headers[name.strip()] = value.strip()
+    if args.user_agent:
+        headers["User-Agent"] = args.user_agent
+    if args.delay < 0:
+        raise CliError("--delay cannot be negative")
+    return RequestOptions(
+        headers=headers,
+        proxy=args.proxy or "",
+        verify_tls=not args.no_verify_tls,
+        delay=args.delay,
+    )
+
+
+def _parse_status_list(raw: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in raw.split(",") if part.strip())
+    except ValueError as exc:
+        raise CliError(f"invalid status list {raw!r}") from exc
 
 
 def _read_wordlist(path: str | None) -> list[str] | None:
@@ -50,7 +100,7 @@ def _read_wordlist(path: str | None) -> list[str] | None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="enumkit",
-        description="Scope-aware enumeration toolkit for authorized security assessments.",
+        description="Recon tool for authorized pentests and bug bounty targets.",
     )
     parser.add_argument("--version", action="version", version=f"enumkit {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -64,6 +114,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wordlist", help="custom subdomain wordlist (one label per line)")
     p.add_argument("--passive", action="store_true", help="also query crt.sh certificate transparency logs")
     p.add_argument("--no-bruteforce", action="store_true", help="skip wordlist DNS brute force")
+    p.add_argument(
+        "--no-wildcard-check",
+        action="store_true",
+        help="keep brute-force hits even if the domain has wildcard DNS",
+    )
     _add_common(p)
 
     p = sub.add_parser("ports", help="TCP connect port scan")
@@ -74,12 +129,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("http", help="HTTP fingerprint and security header/cookie audit")
     p.add_argument("url")
+    _add_http(p)
     _add_common(p)
 
     p = sub.add_parser("dirs", help="bounded web content discovery")
     p.add_argument("url")
     p.add_argument("--wordlist", help="custom path wordlist")
     p.add_argument("--extensions", default="", help="comma-separated suffixes, e.g. .php,.bak")
+    p.add_argument("--exclude-status", default="404", help="status codes to hide (default: 404)")
+    p.add_argument(
+        "--no-calibrate",
+        action="store_true",
+        help="don't filter responses that look like the site's not-found page",
+    )
+    _add_http(p)
     _add_common(p)
 
     return parser
@@ -121,10 +184,20 @@ def _cmd_subdomains(args: argparse.Namespace, scope: Scope) -> dict:
                 warning = str(exc)
                 return []
 
+    wildcard: list[str] = []
+    if words and not args.no_wildcard_check:
+        wildcard = detect_wildcard(args.domain)
     findings = enumerate_subdomains(
-        args.domain, words, passive_fn=passive_fn, workers=max(1, args.threads)
+        args.domain,
+        words,
+        passive_fn=passive_fn,
+        workers=max(1, args.threads),
+        wildcard_addresses=wildcard,
     )
-    extra: dict = {"passive_used": bool(args.passive)}
+    extra: dict = {"passive_used": bool(args.passive), "wildcard_addresses": wildcard}
+    if wildcard:
+        note = f"wildcard DNS detected ({', '.join(wildcard)}); brute-force hits pointing only there were dropped"
+        warning = f"{warning}; {note}" if warning else note
     if warning:
         extra["warning"] = warning
     return _envelope("subdomains", args.domain, findings, scope, extra)
@@ -157,7 +230,7 @@ def _cmd_ports(args: argparse.Namespace, scope: Scope) -> dict:
 def _cmd_http(args: argparse.Namespace, scope: Scope) -> dict:
     scope.require_url(args.url)
     try:
-        result = audit_http(args.url, timeout=args.timeout)
+        result = audit_http(args.url, timeout=args.timeout, options=_request_options(args))
     except RuntimeError as exc:
         raise CliError(str(exc)) from exc
     findings = sort_findings(result["findings"])
@@ -174,14 +247,19 @@ def _cmd_dirs(args: argparse.Namespace, scope: Scope) -> dict:
     if words is None:
         words = list(DIR_WORDS)
     extensions = tuple(ext.strip() for ext in args.extensions.split(",") if ext.strip())
+    options = _request_options(args)
+    baselines = [] if args.no_calibrate else calibrate(args.url, timeout=args.timeout, options=options)
     findings = probe_paths(
         args.url,
         words,
         extensions=extensions,
         workers=max(1, args.threads),
         timeout=args.timeout,
+        exclude_status=_parse_status_list(args.exclude_status),
+        options=options,
+        baselines=baselines,
     )
-    extra = {"wordlist_entries": len(words), "found": len(findings)}
+    extra = {"wordlist_entries": len(words), "found": len(findings), "calibration": baselines}
     return _envelope("dirs", args.url, findings, scope, extra)
 
 
@@ -259,6 +337,9 @@ def _render_dirs(data: dict) -> str:
         f"scope: {', '.join(data['authorized_scope'])}",
         f"probed {data.get('wordlist_entries', 0)} words, {len(data['findings'])} paths found",
     ]
+    soft = sorted({(base["status"], base["size"]) for base in data.get("calibration", []) if base["status"] != 404})
+    for status, size in soft:
+        lines.append(f"  (filtering look-alikes of the not-found page: HTTP {status}, {size} bytes)")
     for item in data["findings"]:
         line = f"  {item['status']:<4} {item['path']:<30} {item['size']:>6} bytes"
         if item.get("location"):

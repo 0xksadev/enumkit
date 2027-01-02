@@ -10,8 +10,7 @@ A few things are built in to make accidents less likely:
 - It only does DNS lookups, TCP connects, single GET/HEAD requests and a short banner read. No payloads, no credential brute forcing.
 - Threads, timeouts and response sizes are capped.
 - Cookie values are never written to reports.
-
-`lab/target_server.py` is intentionally vulnerable and only binds to 127.0.0.1. Don't expose it.
+- `--delay` lets you stay under a program's rate limit, and `-H` lets you add whatever identification header they ask for.
 
 ## Reporting issues
 

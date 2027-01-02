@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
+import uuid
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
@@ -39,6 +40,17 @@ def passive_crt_sh(domain: str, timeout: float = 20.0) -> list[str]:
     return sorted(names)
 
 
+def detect_wildcard(
+    domain: str, *, resolve_fn: Callable[[str], list[str]] = resolve_host
+) -> list[str]:
+    """Return the addresses a random label resolves to (empty if no wildcard DNS)."""
+    domain = domain.strip().lower().rstrip(".")
+    addresses: set[str] = set()
+    for _ in range(2):
+        addresses.update(resolve_fn(f"{uuid.uuid4().hex[:16]}.{domain}"))
+    return sorted(addresses)
+
+
 def enumerate_subdomains(
     domain: str,
     words: list[str],
@@ -46,13 +58,16 @@ def enumerate_subdomains(
     resolve_fn: Callable[[str], list[str]] = resolve_host,
     passive_fn: Callable[[str], list[str]] | None = None,
     workers: int = 32,
+    wildcard_addresses: list[str] | None = None,
 ) -> list[dict]:
     """Discover subdomains for *domain*.
 
     Active candidates come from *words* and only resolved names are reported.
+    Brute-forced names that only resolve to *wildcard_addresses* are dropped.
     When *passive_fn* is supplied its results are merged and resolved on a
     best-effort basis (an empty address list simply means unresolved).
     """
+    wildcard = set(wildcard_addresses or ())
     domain = domain.strip().lower().rstrip(".")
     candidates = sorted(
         {f"{word.strip().lower()}.{domain}" for word in words if word.strip()}
@@ -66,7 +81,7 @@ def enumerate_subdomains(
         workers = max(1, min(workers, len(candidates)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for name, addresses in pool.map(resolve_candidate, candidates):
-                if addresses:
+                if addresses and not (wildcard and set(addresses) <= wildcard):
                     discovered[name] = addresses
 
     if passive_fn is not None:

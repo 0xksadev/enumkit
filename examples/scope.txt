@@ -1,1 +1,4 @@
-127.0.0.1
+# authorized targets, one per line
+example.com
+*.staging.example.com
+203.0.113.10

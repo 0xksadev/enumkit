@@ -5,6 +5,7 @@ from unittest import mock
 
 from enumkit.subdomains import (
     PassiveLookupError,
+    detect_wildcard,
     enumerate_subdomains,
     passive_crt_sh,
 )
@@ -36,6 +37,25 @@ class EnumerateSubdomainsTests(unittest.TestCase):
                 {"subdomain": "www.example.com", "addresses": ["203.0.113.10"]},
             ],
         )
+
+    def test_wildcard_dns_hits_are_dropped(self):
+        def fake_resolve(name):
+            if name == "www.example.com":
+                return ["203.0.113.10"]
+            return ["198.51.100.1"]  # everything else hits the wildcard record
+
+        wildcard = detect_wildcard("example.com", resolve_fn=fake_resolve)
+        self.assertEqual(wildcard, ["198.51.100.1"])
+        results = enumerate_subdomains(
+            "example.com",
+            ["www", "random", "other"],
+            resolve_fn=fake_resolve,
+            wildcard_addresses=wildcard,
+        )
+        self.assertEqual(results, [{"subdomain": "www.example.com", "addresses": ["203.0.113.10"]}])
+
+    def test_no_wildcard_when_random_label_does_not_resolve(self):
+        self.assertEqual(detect_wildcard("example.com", resolve_fn=lambda name: []), [])
 
     def test_passive_results_are_merged_and_filtered(self):
         def fake_resolve(name):

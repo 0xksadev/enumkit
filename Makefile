@@ -1,16 +1,10 @@
-.PHONY: test compile lab poc clean
+.PHONY: test compile clean
 
 test:
 	python3 -m unittest discover -s tests -t . -v
 
 compile:
-	python3 -m compileall -q enumkit lab tests
-
-lab:
-	python3 lab/target_server.py --port 8888
-
-poc:
-	bash scripts/poc.sh
+	python3 -m compileall -q enumkit tests
 
 clean:
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

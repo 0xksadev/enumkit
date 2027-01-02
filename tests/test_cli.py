@@ -4,6 +4,7 @@ import json
 import socket
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from enumkit.cli import main
@@ -118,6 +119,42 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("out of bounds", err)
+
+    def test_custom_headers_and_user_agent_are_sent(self):
+        seen = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                seen.update(self.headers.items())
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                return
+
+        server, base = start_server(Handler)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        code, out, err = run_cli(
+            [
+                "http", base + "/",
+                "-H", "X-Bug-Bounty: 0xksadev",
+                "--user-agent", "enumkit-test",
+                "--scope-file", str(self.scope),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen.get("X-Bug-Bounty"), "0xksadev")
+        self.assertEqual(seen.get("User-Agent"), "enumkit-test")
+
+    def test_malformed_header_returns_exit_code_2(self):
+        code, out, err = run_cli(
+            ["http", "http://127.0.0.1:1/", "-H", "no-colon", "--scope-file", str(self.scope)]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("invalid header", err)
 
 
 if __name__ == "__main__":

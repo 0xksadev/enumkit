@@ -14,8 +14,6 @@ enumkit/
   http_tools.py   HTTP requests, fingerprinting, header/cookie audit
   dirscan.py      content discovery
   wordlists.py    built-in ports, subdomain labels, paths
-lab/
-  target_server.py  misconfigured test server
 ```
 
 `cli.main()` loads the scope file first, then calls the handler for the command. Each handler starts with `scope.require_host()` or `scope.require_url()`. If the target isn't allowed it raises `ScopeError`, which becomes exit code 2.
@@ -52,7 +50,7 @@ sequenceDiagram
         S-->>C: ScopeError
         C-->>U: exit 2
     else ok
-        C->>A: audit_http(URL, timeout)
+        C->>A: audit_http(URL, timeout, options)
         A->>T: GET URL
         T-->>A: status, headers, body
         A-->>C: findings
@@ -63,10 +61,13 @@ sequenceDiagram
 ## Network behaviour
 
 - Port scan and dir scan use a `ThreadPoolExecutor`, every socket/urllib call has a timeout.
-- Bodies are capped (256 KiB for the HTTP audit, 4 KiB for dir scan).
+- Bodies are capped (256 KiB for the HTTP audit, 64 KiB for dir scan).
+- All HTTP goes through `http_request()`, which takes a `RequestOptions` (extra headers, proxy, TLS verification, delay). The delay is enforced by one shared throttle, so `--delay 0.5` means two requests per second in total, not per thread.
 - `dirs` doesn't follow redirects. A custom `HTTPRedirectHandler` returns `None` so 3xx comes back as `HTTPError` and gets reported with its `Location`.
 - Banner grab is one `recv` (1s max), with a `HEAD / HTTP/1.0` fallback on common HTTP ports.
 - `enumerate_subdomains` takes `resolve_fn` and `passive_fn` so tests don't need DNS.
+- Before brute forcing, `detect_wildcard()` resolves two random labels. If they resolve, any brute-force hit that only points at those addresses is dropped. Names from crt.sh are kept either way since they come from real certificates.
+- Before `dirs` runs, `calibrate()` requests three random paths. A lot of sites answer unknown paths with 200, 403 or a redirect to a login page. Results with the same status and a similar size (within 100 bytes), or the same redirect target, are filtered out.
 - Only allowlisted headers (`REPORTED_HEADERS`) end up in the report. Cookies are parsed for flags and the values are thrown away.
 
 ## Adding things
@@ -79,4 +80,4 @@ sequenceDiagram
 
 - DNS uses the system resolver, which has no timeout. A dead resolver can hang `getaddrinfo`.
 - crt.sh is flaky and rate limited, errors show up as a warning.
-- No soft-404 detection in `dirs`.
+- Soft-404 filtering is a heuristic. Pages that change a lot between requests (timestamps, CSRF tokens, ads) can still slip through, so check `dirs` results by hand.

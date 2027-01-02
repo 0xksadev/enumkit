@@ -16,7 +16,7 @@ def envelope(
     findings: list[dict],
     *,
     scope_entries: list[str] | None = None,
-    version: str = "1.0.0",
+    version: str = "1.1.0",
     extra: dict | None = None,
 ) -> dict:
     """Build the standardized JSON report envelope shared by all commands."""

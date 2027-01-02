@@ -10,6 +10,16 @@ All commands share these options:
 | `--threads N` | Worker threads for concurrent operations (default `32`). |
 | `--timeout SECONDS` | Per-operation network timeout (default `5.0`). |
 
+`http` and `dirs` also take:
+
+| Option | Description |
+| --- | --- |
+| `-H, --header 'Name: value'` | Extra request header, repeatable. |
+| `--user-agent UA` | Replace the default browser User-Agent. |
+| `--proxy URL` | Send traffic through an HTTP proxy such as Burp (`http://127.0.0.1:8080`). |
+| `--delay SECONDS` | Minimum gap between requests, shared across threads. |
+| `--no-verify-tls` | Don't verify TLS certificates. Needed when proxying HTTPS through Burp. |
+
 Exit codes:
 
 | Code | Meaning |
@@ -40,6 +50,7 @@ Discover subdomains for `DOMAIN`. The apex must be in scope.
 | `--wordlist PATH` | Custom wordlist of labels (one per line, `#` comments). Defaults to a built-in list of ~67 common labels. |
 | `--passive` | Also query crt.sh certificate transparency logs and merge discovered names. |
 | `--no-bruteforce` | Skip DNS brute force (useful together with `--passive`). |
+| `--no-wildcard-check` | Keep brute-force hits even if the domain has wildcard DNS. |
 
 ```bash
 python3 -m enumkit subdomains example.com --wordlist examples/subdomains.txt --scope-file scope.txt
@@ -54,6 +65,8 @@ Findings array items:
 
 Active candidates are reported only when they resolve. Passive names are merged and resolved best-effort; an empty `addresses` list means the name appeared in CT logs but did not resolve at scan time. If crt.sh is unreachable, the report contains a `warning` field and the command continues.
 
+Before brute forcing, two random labels are resolved. If they resolve (wildcard DNS), brute-force hits that only point at the same addresses are dropped and the report gets `wildcard_addresses` plus a `warning`.
+
 ## `ports HOST`
 
 TCP connect scan against `HOST` (the host must be in scope; the first resolved address is scanned).
@@ -64,14 +77,14 @@ TCP connect scan against `HOST` (the host must be in scope; the first resolved a
 | `--banner` | Attempt a short, non-intrusive banner grab (a single `HEAD` request for HTTP ports, otherwise one `recv`). |
 
 ```bash
-python3 -m enumkit ports 127.0.0.1 --ports 8888,8000-8002 --scope-file scope.txt
+python3 -m enumkit ports 203.0.113.10 --ports 80,443,8000-8010 --scope-file scope.txt
 python3 -m enumkit ports app.example.com --banner --scope-file scope.txt --format json
 ```
 
 Findings array items:
 
 ```json
-{"port": 8888, "service": "http-alt", "state": "open", "banner": "HTTP/1.0 200 OK Server: ..."}
+{"port": 8080, "service": "http-alt", "state": "open", "banner": "HTTP/1.0 200 OK Server: ..."}
 ```
 
 Only open ports are included.
@@ -102,7 +115,7 @@ Checks performed:
 Cookie values are never copied into findings or reports.
 
 ```bash
-python3 -m enumkit http http://127.0.0.1:8888/ --scope-file scope.txt
+python3 -m enumkit http https://app.example.com/ --scope-file scope.txt -H "X-Bug-Bounty: yourhandle"
 python3 -m enumkit http https://app.example.com/ --scope-file scope.txt --format json -o http.json
 ```
 
@@ -116,16 +129,20 @@ Probe candidate paths with one GET per candidate. Redirects are not followed so 
 | --- | --- |
 | `--wordlist PATH` | Path wordlist (defaults to a built-in list of 50 paths). |
 | `--extensions LIST` | Comma-separated suffixes appended to words without an extension, e.g. `.php,.bak`. |
+| `--exclude-status LIST` | Status codes to hide (default `404`). |
+| `--no-calibrate` | Skip soft-404 detection. |
+
+Before scanning, `dirs` requests three random paths. If the site answers them with something other than 404 (a 200 error page, a 403, a redirect to login), results with the same status and similar size, or the same redirect target, are filtered. The baselines are in the report as `calibration`.
 
 ```bash
-python3 -m enumkit dirs http://127.0.0.1:8888/ --wordlist examples/dirs.txt --scope-file scope.txt
-python3 -m enumkit dirs http://127.0.0.1:8888/ --extensions .php,.bak --scope-file scope.txt --format json
+python3 -m enumkit dirs https://app.example.com/ --wordlist examples/dirs.txt --scope-file scope.txt
+python3 -m enumkit dirs https://app.example.com/ --extensions .php,.bak --delay 0.5 --scope-file scope.txt --format json
 ```
 
 Findings array items:
 
 ```json
-{"path": "/admin", "url": "http://127.0.0.1:8888/admin", "status": 200, "size": 139, "location": ""}
+{"path": "/admin", "url": "https://app.example.com/admin", "status": 200, "size": 139, "location": ""}
 ```
 
 ## JSON report envelope
@@ -135,11 +152,11 @@ Every `--format json` report has this shape:
 ```json
 {
   "tool": "enumkit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "command": "http",
-  "target": "http://127.0.0.1:8888/",
+  "target": "https://app.example.com/",
   "generated_at": "2026-12-15T08:00:00+00:00",
-  "authorized_scope": ["127.0.0.1"],
+  "authorized_scope": ["example.com"],
   "findings": [],
   "...command-specific fields (e.g. scanned_ports, technologies, warning)"
 }
